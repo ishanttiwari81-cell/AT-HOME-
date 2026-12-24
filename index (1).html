@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AT HOME</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f7f5;color:#14231d;font:16px/1.45 system-ui,sans-serif}
+main{max-width:460px;margin:auto;padding:14px}
+.card{background:#fff;border:1px solid #d8e5df;border-radius:14px;padding:12px;margin:10px 0}
+button,input,textarea,select{font:inherit;width:100%;padding:11px;margin-top:8px;border-radius:10px;border:1px solid #cbdad3;background:#fff;color:inherit}
+.p{background:#0b7a5a;color:#fff;font-weight:600}.row{display:flex;justify-content:space-between;gap:8px;align-items:center}.row button{width:auto;padding:6px 14px}
+img{max-width:100%;border-radius:10px}#qr{display:flex;justify-content:center;margin-top:10px}small{color:#5d6f67}a{color:#0b7a5a;font-weight:600}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+</head><body><main><h1>🏠 AT HOME</h1><div id="top"></div><div id="view">Loading…</div><p id="msg" role="alert"></p></main>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+import {getAuth,GoogleAuthProvider,signInWithPopup,signOut,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
+import {getFirestore,doc,getDoc,setDoc,addDoc,updateDoc,collection,query,where,orderBy,limit,onSnapshot,serverTimestamp} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
+const app=initializeApp({apiKey:"AIzaSyDwGUcAW-DC8b0i58gLS4XcyT0Clmeg2Pg",authDomain:"at-home-e6d1d.firebaseapp.com",projectId:"at-home-e6d1d",storageBucket:"at-home-e6d1d.firebasestorage.app",messagingSenderId:"931569624223",appId:"1:931569624223:web:2d666c676056405695aeaa"});
+const auth=getAuth(app),db=getFirestore(app);
+const STEPS=["Order placed","Bought from shop","On the way","Delivered"],FEE=20;
+let user,me,isAdmin=false,tab="shop",shops=[],meds=[],orders=[],upi="",stops=[];
+let cart={},shop="",search="",loc="",photo="",pay="Cash";
+const $=i=>document.getElementById(i);
+const esc=t=>String(t??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+const say=t=>$("msg").textContent=t;
+const fail=e=>say("Something went wrong: "+(e.code||e.message));
+const med=id=>meds.find(m=>m.id==id);
+const sname=id=>shops.find(s=>s.id==id)?.name||"Shop";
+const total=(items,s)=>{let t=0;for(const i of items){const p=med(i.id)?.prices?.[s];if(p==null)return null;t+=p*i.qty}return t};
+const cartItems=()=>Object.entries(cart).map(([id,qty])=>({id,qty,name:med(id)?.name||id}));
+
+onAuthStateChanged(auth,async u=>{
+ stops.forEach(f=>f());stops=[];user=u;me=null;isAdmin=false;orders=[];tab="shop";
+ if(!u)return draw();
+ try{
+  me=(await getDoc(doc(db,"users",u.uid))).data()||null;
+  isAdmin=(await getDoc(doc(db,"admins",u.uid))).exists();
+  const list=s=>s.docs.map(d=>({id:d.id,...d.data()}));
+  stops.push(onSnapshot(collection(db,"shops"),s=>{shops=list(s);draw()},fail));
+  stops.push(onSnapshot(collection(db,"medicines"),s=>{meds=list(s).sort((a,b)=>a.name.localeCompare(b.name));draw()},fail));
+  stops.push(onSnapshot(doc(db,"settings","app"),s=>{upi=s.data()?.upi||"";draw()},fail));
+  const q=isAdmin?query(collection(db,"orders"),orderBy("createdAt","desc"),limit(50)):query(collection(db,"orders"),where("uid","==",u.uid));
+  stops.push(onSnapshot(q,s=>{orders=list(s).sort((a,b)=>(b.createdAt?.seconds||9e12)-(a.createdAt?.seconds||9e12));draw()},fail));
+  draw();
+ }catch(e){fail(e)}
+});
+
+function medList(){
+ const m=meds.filter(x=>x.name.toLowerCase().includes(search.toLowerCase())).slice(0,30);
+ return m.map(x=>`<div class="row"><span>${esc(x.name)}${x.rx?"<br><small>Needs prescription</small>":""}</span><button data-add="${esc(x.id)}">Add</button></div>`).join("")||"<small>No medicine found.</small>";
+}
+function shopView(){
+ const items=cartItems(),t=shop?total(items,shop):null;
+ return `<div class="card"><b>1. Medicines</b><input id="search" placeholder="Search medicine" value="${esc(search)}"><div id="list" style="max-height:260px;overflow:auto">${medList()}</div></div>
+ <div class="card"><b>Your order</b>${items.map(i=>`<div class="row"><span>${esc(i.name)} × ${i.qty}</span><button data-del="${esc(i.id)}">−</button></div>`).join("")||"<br><small>Nothing added yet</small>"}</div>
+ <div class="card"><b>2. Choose shop</b>${shops.map(s=>{const v=total(items,s.id);return `<button data-shop="${esc(s.id)}" class="${shop==s.id?"p":""}">${esc(s.name)}<br>${!items.length?"":v==null?"Does not have all items":`₹${v} + ₹${FEE} = ₹${v+FEE}`}</button>`}).join("")}</div>
+ <div class="card"><b>3. Photo of prescription (optional)</b><br><small>Prescription medicines are given only after the prescription is checked.</small><input type="file" accept="image/*" id="file">${photo?`<img src="${esc(photo)}" alt="Your photo">`:""}</div>
+ <div class="card"><b>4. Delivery location</b><button id="gps">📍 Use my current location</button><small>${loc?"Location added ✓":""}</small><input id="address" placeholder="House number, street, landmark" value="${esc(me.address||"")}"></div>
+ <div class="card"><b>5. Payment</b><button data-pay="Cash" class="${pay=="Cash"?"p":""}">💵 Cash on delivery</button>${upi?`<button data-pay="UPI" class="${pay=="UPI"?"p":""}">📱 UPI / QR</button>`:""}</div>
+ <button class="p" id="send">Place order${items.length&&t!=null?` · ₹${t+FEE}`:""}</button>`;
+}
+function orderCard(o){
+ const real=isAdmin?total(o.items,o.shop):null;
+ const map=o.loc||"https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(o.address);
+ return `<div class="card"><b>${o.status<0?"Cancelled":STEPS[o.status]}</b> · <small>${o.createdAt?new Date(o.createdAt.seconds*1000).toLocaleString("en-IN"):"now"}</small><br>🏪 ${esc(sname(o.shop))}<br>${o.items.map(i=>`${esc(i.name)} × ${Number(i.qty)}`).join("<br>")}<br><b>₹${Number(o.total)}</b> · ${esc(o.pay)}
+ ${isAdmin?`<br>${esc(o.name)} · <a href="tel:${esc(o.phone)}">${esc(o.phone)}</a><br>${esc(o.address)}<br><a href="${esc(map)}" target="_blank" rel="noopener">Open in Google Maps</a>
+ ${real!=null&&real+FEE!==o.total?`<br>⚠️ Price list total is ₹${real+FEE}. Check before delivery.`:""}
+ ${o.items.some(i=>med(i.id)?.rx)?"<br>⚠️ Check prescription before handover.":""}
+ ${String(o.photo).startsWith("data:image/jpeg;base64,")?`<img src="${esc(o.photo)}" alt="Prescription">`:""}
+ ${o.status>=0&&o.status<3?`<button class="p" data-next="${esc(o.id)}">Mark: ${STEPS[o.status+1]}</button><button data-cancel="${esc(o.id)}">Cancel order</button>`:""}`
+ :`${o.status>=0&&o.status<3&&o.pay=="UPI"&&upi?`<button data-qr="${esc(o.id)}">Show payment QR</button>`:""}${o.status==3?`<button class="p" data-pdf="${esc(o.id)}">⬇ Download receipt (PDF)</button>`:""}`}</div>`;
+}
+const setup=()=>`<div class="card"><b>Add shop</b><input id="newshop" placeholder="Medical store name"><button id="addshop">Save shop</button></div>
+<div class="card"><b>Add medicines</b><br><small>One per line: name, price, rx (write rx only if prescription is needed)</small><select id="forshop">${shops.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}</select><textarea id="bulk" rows="6"></textarea><button id="addmeds">Save medicines</button><small>${meds.length} medicines saved</small></div>
+<div class="card"><b>UPI ID for payments</b><input id="upi" value="${esc(upi)}"><button id="saveupi">Save UPI ID</button></div>`;
+function draw(){
+ const keep=$("view").querySelectorAll("#bulk,#newshop,#address,#name,#phone"),old={};keep.forEach(e=>old[e.id]=e.value);
+ const chosen=$("forshop")?.value;
+ let h="",top="";
+ if(!user)h=`<div class="card">Order medicines from shops near you.<button class="p" id="login">Sign in with Google</button></div>`;
+ else if(!me)h=`<div class="card"><b>Your details (asked only once)</b><input id="name" placeholder="Name"><input id="phone" inputmode="numeric" maxlength="10" placeholder="10-digit phone number"><br><small>Your name, number, address and prescription are used to deliver your order.</small><button class="p" id="save">Save</button></div>`;
+ else{
+  top=`<div class="row"><button data-tab="shop">Order</button><button data-tab="orders">${isAdmin?"All orders":"My orders"}</button>${isAdmin?'<button data-tab="setup">Setup</button>':""}<button id="out">Logout</button></div>`;
+  h=tab=="shop"?shopView():tab=="setup"&&isAdmin?setup():orders.map(orderCard).join("")||"<p>No orders yet.</p>";
+  if(tab=="orders")h=`<div id="qr"></div>`+h;
+ }
+ $("top").innerHTML=top;$("view").innerHTML=h;
+ for(const id in old)if($(id))$(id).value=old[id];
+ if(chosen&&$("forshop"))$("forshop").value=chosen;
+}
+function shrink(file){return new Promise((ok,no)=>{const i=new Image();i.onload=()=>{const k=Math.min(1,900/Math.max(i.width,i.height)),c=document.createElement("canvas");c.width=i.width*k;c.height=i.height*k;c.getContext("2d").drawImage(i,0,0,c.width,c.height);URL.revokeObjectURL(i.src);ok(c.toDataURL("image/jpeg",0.6))};i.onerror=no;i.src=URL.createObjectURL(file)})}
+function receipt(o){
+ const p=new window.jspdf.jsPDF();let y=20;
+ const line=t=>{if(y>280){p.addPage();y=20}p.text(String(t).replace(/[^ -~]/g,"?"),15,y);y+=8};
+ ["AT HOME - Order receipt","(The medical store's bill is the tax invoice)","",`Order: ${o.id}`,`Shop: ${sname(o.shop)}`,`Customer: ${o.name}, ${o.phone}`,`Date: ${new Date(o.createdAt.seconds*1000).toLocaleString("en-IN")}`,"",...o.items.map(i=>`${i.name} x ${i.qty}`),"",`Delivery charge: Rs ${FEE}`,`Total: Rs ${o.total}`,`Payment method: ${o.pay}`].forEach(line);
+ p.save("at-home-receipt.pdf");
+}
+document.addEventListener("input",e=>{if(e.target.id=="search"){search=e.target.value;$("list").innerHTML=medList()}});
+document.addEventListener("change",async e=>{if(e.target.id=="file"&&e.target.files[0]){try{photo=await shrink(e.target.files[0]);draw()}catch{say("Could not read that photo.")}}});
+document.addEventListener("click",async e=>{
+ const b=e.target.closest("button");if(!b)return;const d=b.dataset;say("");
+ try{
+  if(b.id=="login")await signInWithPopup(auth,new GoogleAuthProvider());
+  else if(b.id=="out"){cart={};shop=loc=photo="";await signOut(auth)}
+  else if(b.id=="save"){const name=$("name").value.trim(),phone=$("phone").value.trim();if(!name||!/^\d{10}$/.test(phone))return say("Enter your name and 10-digit number.");await setDoc(doc(db,"users",user.uid),{name,phone});me={name,phone};draw()}
+  else if(d.tab){tab=d.tab;draw()}
+  else if(d.add){cart[d.add]=Math.min(20,(cart[d.add]||0)+1);draw()}
+  else if(d.del){if(--cart[d.del]<1)delete cart[d.del];draw()}
+  else if(d.shop){shop=d.shop;draw()}
+  else if(d.pay){pay=d.pay;draw()}
+  else if(b.id=="gps"){if(!navigator.geolocation)return say("Location not available. Type your address.");navigator.geolocation.getCurrentPosition(p=>{loc=`https://www.google.com/maps/search/?api=1&query=${p.coords.latitude},${p.coords.longitude}`;draw()},()=>say("Could not get location. Allow it, or type your address."))}
+  else if(b.id=="send"){
+   const items=cartItems(),address=$("address").value.trim(),t=shop?total(items,shop):null;
+   if(!items.length)return say("Add a medicine.");if(t==null)return say("Choose a shop that has all items.");if(!address)return say("Type your address.");
+   b.disabled=true;
+   await addDoc(collection(db,"orders"),{uid:user.uid,name:me.name,phone:me.phone,address,loc,photo,shop,items,pay,total:t+FEE,status:0,createdAt:serverTimestamp()});
+   me.address=address;await setDoc(doc(db,"users",user.uid),me);
+   cart={};shop=photo=loc="";tab="orders";draw();say("Order placed ✓")
+  }
+  else if(d.next){const o=orders.find(x=>x.id==d.next);await updateDoc(doc(db,"orders",o.id),{status:o.status+1})}
+  else if(d.cancel)await updateDoc(doc(db,"orders",d.cancel),{status:-1});
+  else if(d.qr){const o=orders.find(x=>x.id==d.qr),link=`upi://pay?pa=${encodeURIComponent(upi)}&pn=AT%20HOME&am=${Number(o.total)}&cu=INR`;$("qr").innerHTML="";new QRCode($("qr"),{text:link,width:220,height:220});say(`Pay ₹${o.total} to ${upi}. On this phone? Copy the UPI ID into your UPI app.`);scrollTo(0,0)}
+  else if(d.pdf)receipt(orders.find(x=>x.id==d.pdf));
+  else if(b.id=="addshop"){const name=$("newshop").value.trim();if(name){await addDoc(collection(db,"shops"),{name});$("newshop").value="";say("Shop saved ✓")}}
+  else if(b.id=="addmeds"){
+   const s=$("forshop").value;if(!s)return say("Add a shop first.");let n=0,bad=0;
+   for(const l of $("bulk").value.split("\n").filter(x=>x.trim())){
+    const [name,price,rx]=l.split(",").map(x=>x.trim()),id=name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,"-");
+    if(!id||!(Number(price)>0)){bad++;continue}
+    await setDoc(doc(db,"medicines",id),{name,prices:{[s]:Number(price)},...(rx?.toLowerCase()=="rx"?{rx:true}:{})},{merge:true});n++}
+   say(`Saved ${n}. Skipped ${bad}.`)
+  }
+  else if(b.id=="saveupi"){await setDoc(doc(db,"settings","app"),{upi:$("upi").value.trim()});say("UPI ID saved ✓")}
+ }catch(err){b.disabled=false;fail(err)}
+});
+</script></body></html>
